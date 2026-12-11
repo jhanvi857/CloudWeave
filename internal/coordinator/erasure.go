@@ -63,8 +63,8 @@ func (c *Coordinator) PutErasureChunk(chunkID string, data []byte) ([]string, er
 
 		if writeErr == nil {
 			successfulShards++
-			successfulLocations = append(successfulLocations, targetNode)
 		}
+		successfulLocations = append(successfulLocations, targetNode)
 	}
 
 	if successfulShards < k {

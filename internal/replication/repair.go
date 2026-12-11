@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"cloudWeave/internal/erasure"
 	"cloudWeave/internal/metadata"
 	"cloudWeave/internal/metrics"
 	"cloudWeave/internal/ring"
@@ -25,8 +26,16 @@ type RepairManager struct {
 
 	httpClient    *http.Client
 	clusterSecret string
+	storageMode   string
+	K, M          int
 
 	mu sync.Mutex
+}
+
+func (rm *RepairManager) SetStorageMode(mode string, k, m int) {
+	rm.storageMode = mode
+	rm.K = k
+	rm.M = m
 }
 
 func NewRepairManager(meta *metadata.Store, r *ring.Ring, n int, localAddr string, localStore *storage.DiskStore) *RepairManager {
@@ -59,7 +68,18 @@ func (rm *RepairManager) RepairDeadNode(deadNodeAddr string) (int, error) {
 	repairedCount := 0
 
 	for _, m := range manifests {
+		if m.Deleted {
+			continue
+		}
 		for chunkID, locs := range m.ChunkLocations {
+			if rm.storageMode == "erasure" {
+				count, err := rm.repairErasureChunk(chunkID, locs, deadNodeAddr)
+				if err != nil {
+					log.Printf("[Repair] Erasure repair for %s failed: %v", chunkID, err)
+				}
+				repairedCount += count
+				continue
+			}
 			// Check if deadNodeAddr was holding this chunk
 			hasDead := false
 			var aliveLocs []string
@@ -140,6 +160,68 @@ func (rm *RepairManager) RepairDeadNode(deadNodeAddr string) (int, error) {
 	return repairedCount, nil
 }
 
+func (rm *RepairManager) repairErasureChunk(chunkID string, oldLocations []string, deadNode string) (int, error) {
+	k, m := rm.K, rm.M
+	if k <= 0 {
+		k = 4
+	}
+	if m <= 0 {
+		m = 2
+	}
+	targets := rm.ring.GetNodesForKey(chunkID, k+m)
+	if len(targets) < k || len(oldLocations) < k {
+		return 0, fmt.Errorf("only %d target nodes and %d previous shard locations; need %d", len(targets), len(oldLocations), k)
+	}
+	enc, err := erasure.NewEncoder(k, m)
+	if err != nil {
+		return 0, err
+	}
+	available := make(map[int][]byte)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i := 0; i < k+m; i++ {
+		node := oldLocations[i%len(oldLocations)]
+		if node == deadNode {
+			continue
+		}
+		var data []byte
+		if node == rm.localAddr && rm.localStore != nil {
+			data, err = rm.localStore.Get(fmt.Sprintf("%s.s%d", chunkID, i))
+		} else {
+			data, err = transport.NewClientWithHTTPClientAndSecret(node, rm.httpClient, rm.clusterSecret).GetChunk(ctx, fmt.Sprintf("%s.s%d", chunkID, i))
+		}
+		if err == nil {
+			available[i] = data
+		}
+	}
+	if len(available) < k {
+		return 0, fmt.Errorf("found %d surviving shards, need %d", len(available), k)
+	}
+	payload, err := enc.Reconstruct(available, 0)
+	if err != nil {
+		return 0, err
+	}
+	shards, err := enc.Encode(payload)
+	if err != nil {
+		return 0, err
+	}
+	repaired := 0
+	updatedLocations := make([]string, k+m)
+	for i := 0; i < k+m; i++ {
+		node := targets[i%len(targets)]
+		updatedLocations[i] = node
+		if node == oldLocations[i%len(oldLocations)] && node != deadNode {
+			continue
+		}
+		if err := rm.writeChunkToNode(fmt.Sprintf("%s.s%d", chunkID, i), shards[i].Data, node); err != nil {
+			return repaired, err
+		}
+		repaired++
+	}
+	rm.metaStore.UpdateChunkLocations(chunkID, updatedLocations)
+	return repaired, nil
+}
+
 func (rm *RepairManager) fetchChunkFromSurvivors(chunkID string, survivors []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -172,4 +254,3 @@ func (rm *RepairManager) writeChunkToNode(chunkID string, data []byte, targetNod
 	client := transport.NewClientWithHTTPClientAndSecret(targetNode, rm.httpClient, rm.clusterSecret)
 	return client.PutChunk(ctx, chunkID, data)
 }
-
