@@ -173,7 +173,11 @@ func applyRecord(rec WALRecord, store *Store, authenticator *auth.Authenticator)
 	case OpUpdateLocations:
 		store.UpdateChunkLocations(rec.ChunkID, rec.Locations)
 	case OpDeleteManifest:
-		store.Delete(rec.FileID)
+		if rec.Manifest.FileID != "" {
+			_ = store.RecordPlacement(rec.Manifest)
+		} else {
+			store.Delete(rec.FileID)
+		}
 	case OpRecordKey:
 		if authenticator != nil {
 			authenticator.AddCredentialByHash(rec.Credential)

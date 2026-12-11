@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -91,8 +92,25 @@ func (a *AntiEntropyReconciler) SyncOnce(ctx context.Context) error {
 			log.Printf("[AntiEntropy] Failed to fetch manifests from peer %s: %v", peer, err)
 			continue
 		}
+		// Repair missed broadcasts in both directions, including deletes. A tombstone
+		// left only on this node must eventually reach peers that were unavailable.
+		for key, localM := range a.metaStore.GetAllManifests() {
+			remoteM, found := manifests[key]
+			if !found || (localM.Version != nil && (remoteM.Version == nil || localM.Version.Compare(remoteM.Version) == vectorclock.After)) {
+				if err := a.pushManifest(ctx, peer, localM); err != nil {
+					log.Printf("[AntiEntropy] Failed to push manifest %s to %s: %v", key, peer, err)
+				}
+			}
+		}
 
 		for _, remoteM := range manifests {
+			if remoteM.Deleted {
+				localM, found := a.metaStore.LookupScoped(remoteM.Namespace, remoteM.FileID)
+				if !found || remoteM.Version == nil || localM.Version == nil || remoteM.Version.Compare(localM.Version) == vectorclock.After {
+					_ = a.metaStore.RecordPlacement(remoteM)
+				}
+				continue
+			}
 			localM, found := a.metaStore.LookupScoped(remoteM.Namespace, remoteM.FileID)
 			if !found {
 				_ = a.metaStore.RecordPlacement(remoteM)
@@ -114,6 +132,30 @@ func (a *AntiEntropyReconciler) SyncOnce(ctx context.Context) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func (a *AntiEntropyReconciler) pushManifest(ctx context.Context, peer string, manifest metadata.Manifest) error {
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peer+"/internal/manifest", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.clusterSecret != "" {
+		req.Header.Set("X-Cluster-Secret", a.clusterSecret)
+	}
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("peer returned status %d", resp.StatusCode)
 	}
 	return nil
 }

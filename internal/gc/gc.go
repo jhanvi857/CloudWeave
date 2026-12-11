@@ -69,6 +69,9 @@ func (g *GarbageCollector) CollectGarbageForNamespace(targetNamespace string) (i
 	activeChunks := make(map[string]bool)
 
 	for _, manifest := range manifests {
+		if manifest.Deleted {
+			continue
+		}
 		for _, chunkID := range manifest.ChunkIDs {
 			activeChunks[chunkID] = true
 		}

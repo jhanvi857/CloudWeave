@@ -16,6 +16,7 @@ type Manifest struct {
 	Versions       []Manifest               `json:"versions,omitempty"` // Historical versions archive
 	ContentType    string                   `json:"content_type,omitempty"`
 	Metadata       map[string]string        `json:"metadata,omitempty"`
+	Deleted        bool                     `json:"deleted,omitempty"`
 }
 
 // Clone creates a deep copy of the Manifest to prevent race conditions.
@@ -28,6 +29,7 @@ func (m Manifest) Clone() Manifest {
 		ChunkLocations: make(map[string][]string, len(m.ChunkLocations)),
 		VersionID:      m.VersionID,
 		ContentType:    m.ContentType,
+		Deleted:        m.Deleted,
 	}
 	if m.Version != nil {
 		cp.Version = m.Version.Clone()

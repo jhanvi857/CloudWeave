@@ -4,6 +4,24 @@ import (
 	"testing"
 )
 
+func TestDeleteRetainsAntiEntropyTombstone(t *testing.T) {
+	store := NewStore()
+	if err := store.RecordPlacement(Manifest{Namespace: "bucket", FileID: "key", ChunkIDs: []string{"chunk"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !store.DeleteScoped("bucket", "key") {
+		t.Fatal("delete failed")
+	}
+	if _, ok := store.LookupScoped("bucket", "key"); ok {
+		t.Fatal("deleted key remains visible")
+	}
+	manifests := store.GetAllManifests()
+	m, ok := manifests[ScopedKey("bucket", "key")]
+	if !ok || !m.Deleted {
+		t.Fatal("delete tombstone missing from replication snapshot")
+	}
+}
+
 func TestMetadataStore_RecordAndLookup(t *testing.T) {
 	store := NewStore()
 
@@ -168,4 +186,3 @@ func TestMetadataStore_VectorClockAdvancementAndMerging(t *testing.T) {
 		t.Errorf("expected merged vector clock {nodeA:1, nodeB:1}, got %s", recB.Version.String())
 	}
 }
-

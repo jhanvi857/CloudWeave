@@ -93,6 +93,9 @@ func (s *Store) RecordPlacement(manifest Manifest) error {
 	manifest.Version.Increment(node)
 
 	if existing, exists := s.manifests[key]; exists {
+		if existing.Deleted && !manifest.Deleted && existing.Version != nil && manifest.Version != nil && manifest.Version.Compare(existing.Version) != vectorclock.After {
+			return nil
+		}
 		if existing.Version != nil {
 			manifest.Version.Merge(existing.Version)
 		}
@@ -145,9 +148,15 @@ func (s *Store) Lookup(fileID string) (Manifest, bool) {
 	defer s.mu.RUnlock()
 
 	if m, exists := s.manifests[fileID]; exists {
+		if m.Deleted {
+			return Manifest{}, false
+		}
 		return m.Clone(), true
 	}
 	if m, exists := s.manifests["default/"+fileID]; exists {
+		if m.Deleted {
+			return Manifest{}, false
+		}
 		return m.Clone(), true
 	}
 	return Manifest{}, false
@@ -163,6 +172,9 @@ func (s *Store) LookupScoped(ns, fileID string) (Manifest, bool) {
 	if !exists {
 		return Manifest{}, false
 	}
+	if m.Deleted {
+		return Manifest{}, false
+	}
 	return m.Clone(), true
 }
 
@@ -173,7 +185,7 @@ func (s *Store) ListVersions(ns, fileID string) ([]Manifest, bool) {
 
 	key := ScopedKey(ns, fileID)
 	m, exists := s.manifests[key]
-	if !exists {
+	if !exists || m.Deleted {
 		key = fileID
 		m, exists = s.manifests[key]
 	}
@@ -217,12 +229,16 @@ func (s *Store) Delete(fileID string) bool {
 		}
 	}
 
-	delete(s.manifests, keyToDelete)
+	old := s.manifests[keyToDelete].Clone()
+	old.Deleted = true
+	old.Version.Increment(s.nodeID)
+	s.manifests[keyToDelete] = old
 
 	if s.wal != nil {
 		_ = s.wal.WriteRecord(WALRecord{
-			Op:     OpDeleteManifest,
-			FileID: keyToDelete,
+			Op:       OpDeleteManifest,
+			FileID:   keyToDelete,
+			Manifest: old,
 		})
 	}
 	return true
@@ -237,12 +253,16 @@ func (s *Store) DeleteScoped(ns, fileID string) bool {
 	if _, exists := s.manifests[key]; !exists {
 		return false
 	}
-	delete(s.manifests, key)
+	old := s.manifests[key].Clone()
+	old.Deleted = true
+	old.Version.Increment(s.nodeID)
+	s.manifests[key] = old
 
 	if s.wal != nil {
 		_ = s.wal.WriteRecord(WALRecord{
-			Op:     OpDeleteManifest,
-			FileID: key,
+			Op:       OpDeleteManifest,
+			FileID:   key,
+			Manifest: old,
 		})
 	}
 	return true
@@ -425,6 +445,9 @@ func (s *Store) ListObjectsV2(ns, prefix, delimiter, startAfter string, maxKeys 
 
 	var matching []Manifest
 	for _, m := range s.manifests {
+		if m.Deleted {
+			continue
+		}
 		if m.Namespace != ns && !(ns == "default" && m.Namespace == "") {
 			continue
 		}
