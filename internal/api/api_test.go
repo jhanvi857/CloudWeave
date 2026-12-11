@@ -33,6 +33,45 @@ func TestClusterStatusRequiresAuthentication(t *testing.T) {
 	}
 }
 
+func TestClusterStatusFiltersByNamespace(t *testing.T) {
+	store := metadata.NewStore()
+	_ = store.RecordPlacement(metadata.Manifest{Namespace: "ns-a", FileID: "a.txt", Size: 10, ChunkIDs: []string{"c1"}})
+	_ = store.RecordPlacement(metadata.Manifest{Namespace: "ns-b", FileID: "b.txt", Size: 20, ChunkIDs: []string{"c2"}})
+
+	authenticator := auth.NewAuthenticator([]auth.Credential{
+		{KeyHash: auth.HashKey("tenant-a-key"), Namespaces: []string{"ns-a"}, IsAdmin: false},
+	})
+	handler := NewAPIHandler(store, nil, 0)
+	router := NewRouterWithClusterSecret(handler, nil, nil, "", authenticator)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/cluster/status", nil)
+	req.Header.Set("Authorization", "Bearer tenant-a-key")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	var payload struct {
+		TotalFilesStored int `json:"total_files_stored"`
+		StoredObjects    []struct {
+			FileID    string `json:"file_id"`
+			Namespace string `json:"namespace"`
+		} `json:"stored_objects"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.TotalFilesStored != 1 || len(payload.StoredObjects) != 1 || payload.StoredObjects[0].Namespace != "ns-a" {
+		t.Fatalf("expected only ns-a object, got %+v", payload)
+	}
+}
+
 func TestAPIHandler_PutAndGetSingleNode(t *testing.T) {
 	tempDir := t.TempDir()
 	store, err := storage.NewDiskStore(tempDir)

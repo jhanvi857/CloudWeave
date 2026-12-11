@@ -695,28 +695,35 @@ func (a *APIHandler) BroadcastManifest(m metadata.Manifest) {
 }
 
 // BroadcastDelete sends manifest deletion updates to all active peers in the cluster.
+//
+//	func (a *APIHandler) BroadcastDelete(ns, fileID string) {
+//		if a.peerMgr == nil {
+//			return
+//		}
+//		targetURL := "/internal/manifest?namespace=" + url.QueryEscape(ns) + "&file_id=" + url.QueryEscape(fileID)
+//		for _, peer := range a.peerMgr.GetActiveNodes() {
+//			if peer == a.localAddr || peer == "" {
+//				continue
+//			}
+//			go func(targetPeer string) {
+//				req, err := http.NewRequest(http.MethodDelete, targetPeer+targetURL, nil)
+//				if err != nil {
+//					return
+//				}
+//				if a.clusterSecret != "" {
+//					req.Header.Set("X-Cluster-Secret", a.clusterSecret)
+//				}
+//				resp, err := a.httpClient.Do(req)
+//				if err == nil && resp != nil {
+//					resp.Body.Close()
+//				}
+//			}(peer)
+//		}
+//	}
 func (a *APIHandler) BroadcastDelete(ns, fileID string) {
-	if a.peerMgr == nil {
-		return
-	}
-	targetURL := "/internal/manifest?namespace=" + url.QueryEscape(ns) + "&file_id=" + url.QueryEscape(fileID)
-	for _, peer := range a.peerMgr.GetActiveNodes() {
-		if peer == a.localAddr || peer == "" {
-			continue
-		}
-		go func(targetPeer string) {
-			req, err := http.NewRequest(http.MethodDelete, targetPeer+targetURL, nil)
-			if err != nil {
-				return
-			}
-			if a.clusterSecret != "" {
-				req.Header.Set("X-Cluster-Secret", a.clusterSecret)
-			}
-			resp, err := a.httpClient.Do(req)
-			if err == nil && resp != nil {
-				resp.Body.Close()
-			}
-		}(peer)
+	t, ok := a.metaStore.GetAllManifests()[metadata.ScopedKey(ns, fileID)]
+	if ok && t.Deleted {
+		a.BroadcastManifest(t)
 	}
 }
 
@@ -787,7 +794,7 @@ func (a *APIHandler) HandleInternalManifest(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		_ = a.metaStore.RecordPlacement(m)
+		_ = a.metaStore.ApplyReplica(m)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodDelete:
 		ns := r.URL.Query().Get("namespace")
@@ -883,10 +890,20 @@ func (a *APIHandler) HandleClusterStatus(w http.ResponseWriter, r *http.Request)
 	var storedObjects []StoredObject
 	var totalBytes int64
 
+	var callerCred *auth.Credential
+	if a.auth != nil {
+		if cred, ok := a.auth.ValidateKey(auth.ExtractKey(r)); ok {
+			callerCred = cred
+		}
+	}
+
 	if a.metaStore != nil {
 		allManifests := a.metaStore.GetAllManifests()
 		for _, m := range allManifests {
 			if m.Deleted {
+				continue
+			}
+			if callerCred != nil && !callerCred.CanAccessNamespace(m.Namespace) {
 				continue
 			}
 			totalBytes += m.Size
