@@ -90,15 +90,12 @@ func (s *Store) RecordPlacement(manifest Manifest) error {
 	if node == "" {
 		node = "local"
 	}
-	manifest.Version.Increment(node)
 
 	if existing, exists := s.manifests[key]; exists {
-		if existing.Deleted && !manifest.Deleted && existing.Version != nil && manifest.Version != nil && manifest.Version.Compare(existing.Version) != vectorclock.After {
-			return nil
-		}
 		if existing.Version != nil {
 			manifest.Version.Merge(existing.Version)
 		}
+		manifest.Version.Increment(node)
 
 		oldVersion := existing.Clone()
 		history := append([]Manifest(nil), existing.Versions...)
@@ -108,7 +105,7 @@ func (s *Store) RecordPlacement(manifest Manifest) error {
 		for _, h := range history {
 			seenVerIDs[h.VersionID] = true
 		}
-		if !seenVerIDs[oldVersion.VersionID] && oldVersion.VersionID != manifest.VersionID {
+		if !oldVersion.Deleted && !seenVerIDs[oldVersion.VersionID] && oldVersion.VersionID != manifest.VersionID {
 			history = append(history, oldVersion)
 			seenVerIDs[oldVersion.VersionID] = true
 		}
@@ -119,6 +116,8 @@ func (s *Store) RecordPlacement(manifest Manifest) error {
 			}
 		}
 		manifest.Versions = history
+	} else {
+		manifest.Version.Increment(node)
 	}
 
 	s.manifests[key] = manifest.Clone()
@@ -136,6 +135,92 @@ func (s *Store) RecordPlacement(manifest Manifest) error {
 	if s.wal != nil {
 		_ = s.wal.WriteRecord(WALRecord{
 			Op:       OpRecordManifest,
+			Manifest: manifest,
+		})
+	}
+	return nil
+}
+
+// ApplyReplica applies a manifest received from a peer or WAL replay without advancing the local vector clock.
+func (s *Store) ApplyReplica(manifest Manifest) error {
+	if manifest.FileID == "" {
+		return fmt.Errorf("fileID cannot be empty")
+	}
+	if manifest.Namespace == "" {
+		manifest.Namespace = "default"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := ScopedKey(manifest.Namespace, manifest.FileID)
+	if manifest.Deleted && manifest.DeletedAt == 0 {
+		manifest.DeletedAt = time.Now().UTC().Unix()
+	}
+
+	if existing, exists := s.manifests[key]; exists {
+		if existing.Version != nil && manifest.Version != nil {
+			rel := manifest.Version.Compare(existing.Version)
+			if existing.Deleted && !manifest.Deleted && rel != vectorclock.After {
+				return nil
+			}
+			if existing.Deleted && manifest.Deleted && rel != vectorclock.After {
+				return nil
+			}
+			if !existing.Deleted && rel == vectorclock.Before {
+				return nil
+			}
+			if rel == vectorclock.Equal && existing.VersionID == manifest.VersionID {
+				return nil
+			}
+			if rel == vectorclock.Concurrent {
+				manifest.Version.Merge(existing.Version)
+			}
+		}
+
+		oldVersion := existing.Clone()
+		history := append([]Manifest(nil), existing.Versions...)
+		oldVersion.Versions = nil
+
+		seenVerIDs := make(map[string]bool)
+		for _, h := range history {
+			seenVerIDs[h.VersionID] = true
+		}
+		if !oldVersion.Deleted && !seenVerIDs[oldVersion.VersionID] && oldVersion.VersionID != manifest.VersionID {
+			history = append(history, oldVersion)
+			seenVerIDs[oldVersion.VersionID] = true
+		}
+		for _, v := range manifest.Versions {
+			if !seenVerIDs[v.VersionID] && v.VersionID != manifest.VersionID {
+				history = append(history, v)
+				seenVerIDs[v.VersionID] = true
+			}
+		}
+		manifest.Versions = history
+	}
+
+	s.manifests[key] = manifest.Clone()
+
+	if s.buckets == nil {
+		s.buckets = make(map[string]BucketInfo)
+	}
+	if !manifest.Deleted {
+		if _, exists := s.buckets[manifest.Namespace]; !exists {
+			s.buckets[manifest.Namespace] = BucketInfo{
+				Name:      manifest.Namespace,
+				CreatedAt: time.Now().UTC(),
+			}
+		}
+	}
+
+	if s.wal != nil {
+		op := OpRecordManifest
+		if manifest.Deleted {
+			op = OpDeleteManifest
+		}
+		_ = s.wal.WriteRecord(WALRecord{
+			Op:       op,
+			FileID:   key,
 			Manifest: manifest,
 		})
 	}
@@ -230,8 +315,19 @@ func (s *Store) Delete(fileID string) bool {
 	}
 
 	old := s.manifests[keyToDelete].Clone()
+	if old.Deleted {
+		return false
+	}
 	old.Deleted = true
-	old.Version.Increment(s.nodeID)
+	old.DeletedAt = time.Now().UTC().Unix()
+	if old.Version == nil {
+		old.Version = vectorclock.NewVectorClock()
+	}
+	node := s.nodeID
+	if node == "" {
+		node = "local"
+	}
+	old.Version.Increment(node)
 	s.manifests[keyToDelete] = old
 
 	if s.wal != nil {
@@ -254,8 +350,19 @@ func (s *Store) DeleteScoped(ns, fileID string) bool {
 		return false
 	}
 	old := s.manifests[key].Clone()
+	if old.Deleted {
+		return false
+	}
 	old.Deleted = true
-	old.Version.Increment(s.nodeID)
+	old.DeletedAt = time.Now().UTC().Unix()
+	if old.Version == nil {
+		old.Version = vectorclock.NewVectorClock()
+	}
+	node := s.nodeID
+	if node == "" {
+		node = "local"
+	}
+	old.Version.Increment(node)
 	s.manifests[key] = old
 
 	if s.wal != nil {
@@ -357,6 +464,9 @@ func (s *Store) DeleteBucket(name string) error {
 
 	// Verify bucket is empty
 	for _, m := range s.manifests {
+		if m.Deleted {
+			continue
+		}
 		if m.Namespace == name {
 			return fmt.Errorf("bucket not empty")
 		}
@@ -388,6 +498,9 @@ func (s *Store) BucketExists(name string) bool {
 
 	// Implicit bucket check from stored manifests
 	for _, m := range s.manifests {
+		if m.Deleted {
+			continue
+		}
 		if m.Namespace == name {
 			return true
 		}
@@ -407,6 +520,9 @@ func (s *Store) ListBuckets() []BucketInfo {
 
 	// Include implicit buckets from manifests
 	for _, m := range s.manifests {
+		if m.Deleted {
+			continue
+		}
 		ns := m.Namespace
 		if ns == "" {
 			ns = "default"
@@ -502,4 +618,20 @@ func (s *Store) ListObjectsV2(ns, prefix, delimiter, startAfter string, maxKeys 
 	}
 
 	return contents, commonPrefixes, isTruncated, nextContinuationToken
+}
+
+// PurgeTombstones removes deleted manifest tombstones older than maxAge from memory.
+func (s *Store) PurgeTombstones(maxAge time.Duration) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UTC()
+	purged := 0
+	for k, m := range s.manifests {
+		if m.Deleted && m.DeletedAt > 0 && now.Sub(time.Unix(m.DeletedAt, 0)) >= maxAge {
+			delete(s.manifests, k)
+			purged++
+		}
+	}
+	return purged
 }

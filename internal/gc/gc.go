@@ -21,6 +21,7 @@ type GarbageCollector struct {
 	inFlight          *storage.InFlightRegistry
 	multipartProvider MultipartChunkProvider
 	mtimeGrace        time.Duration
+	tombstoneTTL      time.Duration
 }
 
 // NewGarbageCollector initializes a new GarbageCollector with an InFlightRegistry.
@@ -30,10 +31,11 @@ func NewGarbageCollector(metaStore *metadata.Store, diskStore *storage.DiskStore
 		reg = diskStore.GetInFlightRegistry()
 	}
 	return &GarbageCollector{
-		metaStore:  metaStore,
-		diskStore:  diskStore,
-		inFlight:   reg,
-		mtimeGrace: 0,
+		metaStore:    metaStore,
+		diskStore:    diskStore,
+		inFlight:     reg,
+		mtimeGrace:   0,
+		tombstoneTTL: 24 * time.Hour,
 	}
 }
 
@@ -52,6 +54,11 @@ func (g *GarbageCollector) SetMtimeGrace(grace time.Duration) {
 	g.mtimeGrace = grace
 }
 
+// SetTombstoneTTL configures how long deleted manifest tombstones are retained before GC purges them.
+func (g *GarbageCollector) SetTombstoneTTL(ttl time.Duration) {
+	g.tombstoneTTL = ttl
+}
+
 // CollectGarbage scans all manifests and active in-flight uploads to build an active chunk ID set (Mark),
 // then scans local disk chunks and deletes unreferenced chunks older than the grace period (Sweep).
 func (g *GarbageCollector) CollectGarbage() (int, error) {
@@ -62,6 +69,10 @@ func (g *GarbageCollector) CollectGarbage() (int, error) {
 func (g *GarbageCollector) CollectGarbageForNamespace(targetNamespace string) (int, error) {
 	if g.metaStore == nil || g.diskStore == nil {
 		return 0, fmt.Errorf("garbage collector not properly initialized")
+	}
+
+	if g.tombstoneTTL > 0 {
+		g.metaStore.PurgeTombstones(g.tombstoneTTL)
 	}
 
 	// 1. Mark Phase: Gather all active chunk IDs referenced across ALL manifests in ALL namespaces

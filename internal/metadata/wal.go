@@ -169,12 +169,12 @@ func ReplayWAL(walPath string, store *Store, authOpts ...*auth.Authenticator) er
 func applyRecord(rec WALRecord, store *Store, authenticator *auth.Authenticator) {
 	switch rec.Op {
 	case OpRecordManifest:
-		_ = store.RecordPlacement(rec.Manifest)
+		_ = store.ApplyReplica(rec.Manifest)
 	case OpUpdateLocations:
 		store.UpdateChunkLocations(rec.ChunkID, rec.Locations)
 	case OpDeleteManifest:
 		if rec.Manifest.FileID != "" {
-			_ = store.RecordPlacement(rec.Manifest)
+			_ = store.ApplyReplica(rec.Manifest)
 		} else {
 			store.Delete(rec.FileID)
 		}

@@ -107,13 +107,13 @@ func (a *AntiEntropyReconciler) SyncOnce(ctx context.Context) error {
 			if remoteM.Deleted {
 				localM, found := a.metaStore.LookupScoped(remoteM.Namespace, remoteM.FileID)
 				if !found || remoteM.Version == nil || localM.Version == nil || remoteM.Version.Compare(localM.Version) == vectorclock.After {
-					_ = a.metaStore.RecordPlacement(remoteM)
+					_ = a.metaStore.ApplyReplica(remoteM)
 				}
 				continue
 			}
 			localM, found := a.metaStore.LookupScoped(remoteM.Namespace, remoteM.FileID)
 			if !found {
-				_ = a.metaStore.RecordPlacement(remoteM)
+				_ = a.metaStore.ApplyReplica(remoteM)
 				log.Printf("[AntiEntropy] Reconciled missing manifest for %s/%s from peer %s", remoteM.Namespace, remoteM.FileID, peer)
 			} else {
 				shouldUpdate := false
@@ -128,7 +128,7 @@ func (a *AntiEntropyReconciler) SyncOnce(ctx context.Context) error {
 					shouldUpdate = len(remoteM.Versions) > len(localM.Versions) || (remoteM.VersionID != "" && remoteM.VersionID != localM.VersionID)
 				}
 				if shouldUpdate {
-					_ = a.metaStore.RecordPlacement(remoteM)
+					_ = a.metaStore.ApplyReplica(remoteM)
 				}
 			}
 		}

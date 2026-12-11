@@ -17,6 +17,7 @@ type Manifest struct {
 	ContentType    string                   `json:"content_type,omitempty"`
 	Metadata       map[string]string        `json:"metadata,omitempty"`
 	Deleted        bool                     `json:"deleted,omitempty"`
+	DeletedAt      int64                    `json:"deleted_at,omitempty"`
 }
 
 // Clone creates a deep copy of the Manifest to prevent race conditions.
@@ -30,6 +31,7 @@ func (m Manifest) Clone() Manifest {
 		VersionID:      m.VersionID,
 		ContentType:    m.ContentType,
 		Deleted:        m.Deleted,
+		DeletedAt:      m.DeletedAt,
 	}
 	if m.Version != nil {
 		cp.Version = m.Version.Clone()

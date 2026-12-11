@@ -186,3 +186,111 @@ func TestMetadataStore_VectorClockAdvancementAndMerging(t *testing.T) {
 		t.Errorf("expected merged vector clock {nodeA:1, nodeB:1}, got %s", recB.Version.String())
 	}
 }
+
+func TestReuploadAfterDelete(t *testing.T) {
+	store := NewStore()
+	store.SetNodeID("node1")
+
+	if err := store.RecordPlacement(Manifest{Namespace: "b", FileID: "k", Size: 10, ChunkIDs: []string{"c1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !store.DeleteScoped("b", "k") {
+		t.Fatal("expected delete to succeed")
+	}
+	if _, ok := store.LookupScoped("b", "k"); ok {
+		t.Fatal("expected key to be hidden after delete")
+	}
+
+	if err := store.RecordPlacement(Manifest{Namespace: "b", FileID: "k", Size: 20, ChunkIDs: []string{"c2"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := store.LookupScoped("b", "k")
+	if !ok {
+		t.Fatal("expected re-uploaded key to be found")
+	}
+	if got.Size != 20 || len(got.ChunkIDs) != 1 || got.ChunkIDs[0] != "c2" {
+		t.Fatalf("unexpected re-uploaded manifest: %+v", got)
+	}
+}
+
+func TestApplyReplicaDoesNotIncrementAndRespectsTombstone(t *testing.T) {
+	storeA := NewStore()
+	storeA.SetNodeID("nodeA")
+	storeB := NewStore()
+	storeB.SetNodeID("nodeB")
+
+	if err := storeA.RecordPlacement(Manifest{Namespace: "b", FileID: "k", Size: 10, ChunkIDs: []string{"c1"}}); err != nil {
+		t.Fatal(err)
+	}
+	m1, _ := storeA.LookupScoped("b", "k")
+
+	// ApplyReplica on storeB must not increment nodeB's clock.
+	if err := storeB.ApplyReplica(m1); err != nil {
+		t.Fatal(err)
+	}
+	gotB, ok := storeB.LookupScoped("b", "k")
+	if !ok || gotB.Version.Get("nodeB") != 0 || gotB.Version.Get("nodeA") != 1 {
+		t.Fatalf("unexpected clock after ApplyReplica: %v (ok=%v)", gotB.Version, ok)
+	}
+
+	// Delete on storeA -> tombstone should hide key on storeB and reject stale m1 replay.
+	if !storeA.DeleteScoped("b", "k") {
+		t.Fatal("delete failed")
+	}
+	tombstone := storeA.GetAllManifests()[ScopedKey("b", "k")]
+	if err := storeB.ApplyReplica(tombstone); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storeB.LookupScoped("b", "k"); ok {
+		t.Fatal("expected tombstone to hide key on storeB")
+	}
+	if err := storeB.ApplyReplica(m1); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storeB.LookupScoped("b", "k"); ok {
+		t.Fatal("stale live replica must not resurrect deleted key")
+	}
+}
+
+func TestDeleteBucketAfterObjectDelete(t *testing.T) {
+	store := NewStore()
+	if err := store.CreateBucket("tmp-bucket"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordPlacement(Manifest{Namespace: "tmp-bucket", FileID: "f1", Size: 5, ChunkIDs: []string{"c1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteBucket("tmp-bucket"); err == nil {
+		t.Fatal("expected DeleteBucket to fail while object is live")
+	}
+	if !store.DeleteScoped("tmp-bucket", "f1") {
+		t.Fatal("expected DeleteScoped to succeed")
+	}
+	if err := store.DeleteBucket("tmp-bucket"); err != nil {
+		t.Fatalf("expected DeleteBucket to succeed after object delete, got: %v", err)
+	}
+	if store.BucketExists("tmp-bucket") {
+		t.Fatal("expected deleted bucket not to exist")
+	}
+}
+
+func TestPurgeTombstones(t *testing.T) {
+	store := NewStore()
+	_ = store.RecordPlacement(Manifest{Namespace: "b", FileID: "old", Size: 5, ChunkIDs: []string{"c1"}})
+	_ = store.DeleteScoped("b", "old")
+
+	// Backdate DeletedAt to simulate an expired tombstone.
+	store.mu.Lock()
+	k := ScopedKey("b", "old")
+	m := store.manifests[k]
+	m.DeletedAt -= 100
+	store.manifests[k] = m
+	store.mu.Unlock()
+
+	if purged := store.PurgeTombstones(50 * 1e9); purged != 1 {
+		t.Fatalf("expected 1 purged tombstone, got %d", purged)
+	}
+	if _, exists := store.GetAllManifests()[k]; exists {
+		t.Fatal("expected purged tombstone to be removed from manifests")
+	}
+}
