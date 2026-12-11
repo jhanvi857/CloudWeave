@@ -17,6 +17,22 @@ import (
 
 const testAdminKey = "default-admin-key"
 
+func TestClusterStatusRequiresAuthentication(t *testing.T) {
+	store := metadata.NewStore()
+	handler := NewAPIHandler(store, nil, 0)
+	router := NewRouter(handler, nil, nil)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/cluster/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+}
+
 func TestAPIHandler_PutAndGetSingleNode(t *testing.T) {
 	tempDir := t.TempDir()
 	store, err := storage.NewDiskStore(tempDir)
@@ -504,4 +520,3 @@ func TestAPIHandler_FastCDCUploadAndDeduplication(t *testing.T) {
 		t.Fatalf("payload mismatch under FastCDC")
 	}
 }
-

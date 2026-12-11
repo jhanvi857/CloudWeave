@@ -81,7 +81,14 @@ func NewRouterWithClusterSecret(apiHandler *APIHandler, transportHandler http.Ha
 		mux.HandleFunc("/internal/revoke-key", wrapClusterAuthFunc(apiHandler.HandleInternalRevokeKey, clusterSecret))
 		mux.HandleFunc("/dashboard", apiHandler.HandleDashboard)
 		mux.HandleFunc("/dashboard/", apiHandler.HandleDashboard)
-		mux.HandleFunc("/cluster/status", apiHandler.HandleClusterStatus)
+		mux.HandleFunc("/cluster/status", func(w http.ResponseWriter, r *http.Request) {
+			key := auth.ExtractKey(r)
+			if _, ok := authenticator.ValidateKey(key); !ok {
+				http.Error(w, "unauthorized: missing or invalid API key", http.StatusUnauthorized)
+				return
+			}
+			apiHandler.HandleClusterStatus(w, r)
+		})
 		mux.HandleFunc("/admin/kill", func(w http.ResponseWriter, r *http.Request) {
 			if authenticator != nil {
 				key := auth.ExtractKey(r)
@@ -383,12 +390,15 @@ func NewRouterWithClusterSecret(apiHandler *APIHandler, transportHandler http.Ha
 	var s3Handler http.Handler
 	if apiHandler != nil && apiHandler.GetMetaStore() != nil && apiHandler.GetEngine() != nil {
 		s3H := s3.NewS3Handler(apiHandler.GetMetaStore(), apiHandler.GetEngine(), apiHandler.GetChunkSize(), authenticator)
+		s3H.SetClusterBroadcasters(apiHandler.BroadcastManifest, apiHandler.BroadcastDelete)
 		s3H.SetChunkerMode(apiHandler.GetChunkerMode())
 		if apiHandler.GetInFlightRegistry() != nil {
 			s3H.SetInFlightRegistry(apiHandler.GetInFlightRegistry())
 		}
 		if gcRunner != nil {
-			if gcWithMP, ok := gcRunner.(interface{ SetMultipartProvider(p gc.MultipartChunkProvider) }); ok {
+			if gcWithMP, ok := gcRunner.(interface {
+				SetMultipartProvider(p gc.MultipartChunkProvider)
+			}); ok {
 				gcWithMP.SetMultipartProvider(s3H.GetMultipartStore())
 			}
 		}
@@ -424,4 +434,3 @@ func NewRouterWithClusterSecret(apiHandler *APIHandler, transportHandler http.Ha
 		mux.ServeHTTP(w, r)
 	})
 }
-

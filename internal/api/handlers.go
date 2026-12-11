@@ -60,18 +60,18 @@ func (l *LocalStorageAdapter) GetChunk(chunkID string, locations []string) ([]by
 }
 
 type APIHandler struct {
-	metaStore      *metadata.Store
-	engine         ChunkStorageEngine
-	chunkSize      int
-	auth           *auth.Authenticator
-	peerMgr        PeerManager
-	localAddr      string
-	httpClient     *http.Client
-	wal            *metadata.WAL
-	clusterSecret  string
-	inFlight       *storage.InFlightRegistry
-	diskStore      *storage.DiskStore
-	chunkerMode    string
+	metaStore     *metadata.Store
+	engine        ChunkStorageEngine
+	chunkSize     int
+	auth          *auth.Authenticator
+	peerMgr       PeerManager
+	localAddr     string
+	httpClient    *http.Client
+	wal           *metadata.WAL
+	clusterSecret string
+	inFlight      *storage.InFlightRegistry
+	diskStore     *storage.DiskStore
+	chunkerMode   string
 }
 
 func NewAPIHandler(metaStore *metadata.Store, engine ChunkStorageEngine, chunkSize int) *APIHandler {
@@ -172,7 +172,7 @@ func (a *APIHandler) HandleFiles(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Namespace")
 
-	log.Printf("[HandleFiles] Incoming request: Method=%s, Path=%s, Auth=%s", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+	log.Printf("[HandleFiles] Incoming request: Method=%s, Path=%s", r.Method, r.URL.Path)
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
@@ -886,6 +886,9 @@ func (a *APIHandler) HandleClusterStatus(w http.ResponseWriter, r *http.Request)
 	if a.metaStore != nil {
 		allManifests := a.metaStore.GetAllManifests()
 		for _, m := range allManifests {
+			if m.Deleted {
+				continue
+			}
 			totalBytes += m.Size
 			storedObjects = append(storedObjects, StoredObject{
 				FileID:     m.FileID,
@@ -910,9 +913,9 @@ func (a *APIHandler) HandleClusterStatus(w http.ResponseWriter, r *http.Request)
 		"file_uploads_total":    atomic.LoadUint64(&metrics.DefaultMetrics.FileUploadsTotal),
 		"file_downloads_total":  atomic.LoadUint64(&metrics.DefaultMetrics.FileDownloadsTotal),
 		"repaired_chunks_total": atomic.LoadUint64(&metrics.DefaultMetrics.RepairedChunksTotal),
-		"total_files_stored":   len(storedObjects),
-		"total_bytes_stored":   totalBytes,
-		"stored_objects":       storedObjects,
+		"total_files_stored":    len(storedObjects),
+		"total_bytes_stored":    totalBytes,
+		"stored_objects":        storedObjects,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -981,4 +984,3 @@ func (a *APIHandler) BroadcastKeyRevocation(keyHash string) {
 		}(peer)
 	}
 }
-

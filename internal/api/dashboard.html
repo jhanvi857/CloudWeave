@@ -545,7 +545,7 @@
 
         async function fetchClusterStatus() {
             try {
-                const res = await fetch('/cluster/status');
+                const res = await fetch('/cluster/status', { headers: getAuthHeaders() });
                 if (!res.ok) return;
                 const data = await res.json();
 
