@@ -61,9 +61,11 @@ docker run -d \
 
 ### Option 2: Run with Docker Compose (5-Node Distributed Cluster)
 
-Spin up a 5-node distributed cluster with automated quorum, failure detection, and self-healing:
+Spin up a 5-node distributed cluster with automated quorum, failure detection, and self-healing. Both `CLOUDWEAVE_API_KEYS` and `CLOUDWEAVE_CLUSTER_SECRET` are required — `docker compose up -d` will fail if either is unset:
 
 ```bash
+export CLOUDWEAVE_API_KEYS="your-strong-admin-key=admin"
+export CLOUDWEAVE_CLUSTER_SECRET="your-strong-cluster-secret"
 docker compose up -d
 ```
 
