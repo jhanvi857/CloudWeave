@@ -182,7 +182,7 @@ func main() {
 	if tlsConfig != nil {
 		scheme = "https"
 	}
-	localAddr := fmt.Sprintf("%s://localhost:%s", scheme, *port)
+	localAddr := getEnvOrDefault("CLOUDWEAVE_ADVERTISE_ADDR", fmt.Sprintf("%s://localhost:%s", scheme, *port))
 	log.Printf("[Main] Starting CloudWeave node on %s (Engine: %s, K=%d, M=%d)", localAddr, *storageMode, *kFlag, *mFlag)
 
 	// 1. Storage
@@ -275,6 +275,7 @@ func main() {
 	hashRing := ring.New()
 
 	repairMgr := replication.NewRepairManager(metaStore, hashRing, *nFlag, localAddr, diskStore)
+	repairMgr.SetStorageMode(*storageMode, *kFlag, *mFlag)
 	repairMgr.SetHTTPClient(nodeHttpClient)
 	repairMgr.SetClusterSecret(*clusterSecretFlag)
 	workerPool := replication.NewRepairWorkerPool(repairMgr, 2)
@@ -334,7 +335,6 @@ func main() {
 	transportServer := transport.NewServer(diskStore)
 	router := api.NewRouterWithClusterSecret(apiHandler, transportServer.Handler(), gcEngine, *clusterSecretFlag, authenticator)
 
-
 	serverAddr := ":" + *port
 	srv := &http.Server{
 		Addr:              serverAddr,
@@ -360,4 +360,3 @@ func main() {
 		}
 	}
 }
-

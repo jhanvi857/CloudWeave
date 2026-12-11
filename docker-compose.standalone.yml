@@ -10,7 +10,7 @@ services:
     environment:
       - CLOUDWEAVE_PORT=9000
       - CLOUDWEAVE_DATA=/data
-      - CLOUDWEAVE_API_KEYS=${CLOUDWEAVE_API_KEYS:-master-secret-key=admin}
+      - CLOUDWEAVE_API_KEYS=${CLOUDWEAVE_API_KEYS:?Set CLOUDWEAVE_API_KEYS to a strong admin credential}
     ports:
       - "9000:9000"
     volumes:
