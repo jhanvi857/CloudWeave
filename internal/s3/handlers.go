@@ -37,13 +37,19 @@ type InFlightRecorder interface {
 
 // S3Handler implements the Amazon S3 REST API surface.
 type S3Handler struct {
-	metaStore   *metadata.Store
-	engine      ChunkStorageEngine
-	auth        *auth.Authenticator
-	chunkSize   int
-	mpStore     *MultipartStore
-	inFlight    InFlightRecorder
-	chunkerMode string
+	metaStore         *metadata.Store
+	engine            ChunkStorageEngine
+	auth              *auth.Authenticator
+	chunkSize         int
+	mpStore           *MultipartStore
+	inFlight          InFlightRecorder
+	chunkerMode       string
+	broadcastManifest func(metadata.Manifest)
+	broadcastDelete   func(string, string)
+}
+
+func (s *S3Handler) SetClusterBroadcasters(manifest func(metadata.Manifest), deleted func(string, string)) {
+	s.broadcastManifest, s.broadcastDelete = manifest, deleted
 }
 
 // NewS3Handler initializes a new S3Handler.
@@ -458,6 +464,11 @@ func (s *S3Handler) handlePutObject(w http.ResponseWriter, r *http.Request, buck
 		WriteError(w, http.StatusInternalServerError, "InternalError", err.Error(), "/"+bucket+"/"+key)
 		return
 	}
+	if s.broadcastManifest != nil {
+		if recorded, found := s.metaStore.LookupScoped(bucket, key); found {
+			s.broadcastManifest(recorded)
+		}
+	}
 
 	metrics.IncFileUploads()
 
@@ -591,7 +602,10 @@ func (s *S3Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request, b
 		return
 	}
 
-	s.metaStore.DeleteScoped(bucket, key)
+	deleted := s.metaStore.DeleteScoped(bucket, key)
+	if deleted && s.broadcastDelete != nil {
+		s.broadcastDelete(bucket, key)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -769,6 +783,11 @@ func (s *S3Handler) handleCompleteMultipartUpload(w http.ResponseWriter, r *http
 	if err := s.metaStore.RecordPlacement(manifest); err != nil {
 		WriteError(w, http.StatusInternalServerError, "InternalError", err.Error(), "/"+bucket+"/"+key)
 		return
+	}
+	if s.broadcastManifest != nil {
+		if recorded, found := s.metaStore.LookupScoped(bucket, key); found {
+			s.broadcastManifest(recorded)
+		}
 	}
 
 	metrics.IncFileUploads()

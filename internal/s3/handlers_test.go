@@ -758,3 +758,55 @@ func TestS3ConcurrentStreamingMemoryBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestS3MultipartCompleteBroadcastsManifest(t *testing.T) {
+	handler, _, authenticator := setupTestS3Handler()
+	rawKey := "test-admin-key-123"
+	authenticator.AddRawKey(rawKey, []string{"*"}, true)
+
+	var broadcasted []metadata.Manifest
+	handler.SetClusterBroadcasters(func(m metadata.Manifest) {
+		broadcasted = append(broadcasted, m)
+	}, nil)
+
+	// 1. Initiate Multipart Upload
+	req := httptest.NewRequest(http.MethodPost, "/mp-bcast/obj.bin?uploads", nil)
+	req.Header.Set("Authorization", rawKey)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on create multipart, got %d: %s", w.Code, w.Body.String())
+	}
+	var initRes InitiateMultipartUploadResult
+	if err := xml.Unmarshal(w.Body.Bytes(), &initRes); err != nil {
+		t.Fatalf("failed to parse init response: %v", err)
+	}
+
+	// 2. Upload Part 1
+	partData := []byte("multipart-broadcast-payload")
+	req = httptest.NewRequest(http.MethodPut, "/mp-bcast/obj.bin?partNumber=1&uploadId="+initRes.UploadId, bytes.NewReader(partData))
+	req.Header.Set("Authorization", rawKey)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on upload part, got %d: %s", w.Code, w.Body.String())
+	}
+	etag := w.Header().Get("ETag")
+
+	// 3. Complete Multipart Upload
+	compBody := fmt.Sprintf("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>", etag)
+	req = httptest.NewRequest(http.MethodPost, "/mp-bcast/obj.bin?uploadId="+initRes.UploadId, bytes.NewBufferString(compBody))
+	req.Header.Set("Authorization", rawKey)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on complete multipart, got %d: %s", w.Code, w.Body.String())
+	}
+
+	if len(broadcasted) != 1 {
+		t.Fatalf("expected 1 broadcasted manifest, got %d", len(broadcasted))
+	}
+	if broadcasted[0].Namespace != "mp-bcast" || broadcasted[0].FileID != "obj.bin" || broadcasted[0].Size != int64(len(partData)) {
+		t.Fatalf("unexpected broadcasted manifest: %+v", broadcasted[0])
+	}
+}
