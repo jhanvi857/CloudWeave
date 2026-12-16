@@ -1,0 +1,7 @@
+.git
+data/
+documentation/
+scratch/
+*.exe
+*.out
+*.wal
